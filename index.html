@@ -1,0 +1,1062 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>BMCRI Campus Treasure Hunt</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    @media print {
+      body * { visibility: hidden; }
+      #printArea, #printArea * { visibility: visible; }
+      #printArea { position: absolute; left: 0; top: 0; width: 100%; background: white; color: black; }
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans select-none">
+
+  <div class="max-w-4xl mx-auto p-4 pb-24">
+    <!-- Top Header -->
+    <header class="flex flex-wrap items-center justify-between gap-2 py-3 border-b border-slate-800 mb-5">
+      <div>
+        <h1 class="text-xl font-bold text-emerald-400 tracking-tight">BMCRI Treasure Hunt</h1>
+        <p id="headerStatus" class="text-xs text-slate-400">Connecting to control server...</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <span id="globalTimerBadge" class="hidden px-3 py-1 rounded-full bg-slate-900 border border-slate-700 font-mono text-xs text-amber-300">--:--:--</span>
+        <button onclick="switchTab('player')" id="btnTabPlayer" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 text-white">Team View</button>
+        <button onclick="openAdminGate()" id="btnTabAdmin" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 text-amber-400 hover:bg-slate-700">Admin Panel</button>
+      </div>
+    </header>
+
+    <!-- Notification Toast -->
+    <div id="toastBox" class="hidden mb-4 p-4 rounded-xl text-sm font-medium shadow-lg"></div>
+
+    <!-- ===================================================================== -->
+    <!--                              PLAYER VIEW                              -->
+    <!-- ===================================================================== -->
+    <main id="playerView" class="max-w-lg mx-auto">
+      <!-- Login Screen -->
+      <div id="loginCard" class="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
+        <h2 class="text-lg font-bold mb-1">Team Check-In</h2>
+        <p class="text-xs text-slate-400 mb-4">Enter the Team Code from your registration chit (e.g., <span class="text-emerald-400 font-mono">BMC-01</span>). Only one phone per team can stay logged in.</p>
+        <input id="teamCodeInput" type="text" placeholder="BMC-01" class="w-full p-3.5 rounded-xl bg-slate-950 border border-slate-700 text-white uppercase font-mono text-lg tracking-widest mb-3 focus:outline-none focus:border-emerald-500" />
+        <button onclick="handleTeamLogin()" class="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold text-white transition">Enter Lobby</button>
+      </div>
+
+      <!-- Waiting Room (Before Admin Starts Hunt) -->
+      <div id="waitingCard" class="hidden bg-slate-900 border border-amber-500/40 rounded-2xl p-6 text-center space-y-4">
+        <div class="inline-block px-3 py-1 rounded-full bg-amber-950 text-amber-300 text-xs font-semibold">WAITING FOR FLAG-OFF</div>
+        <h2 id="waitTeamTitle" class="text-xl font-bold text-white"></h2>
+        <p class="text-sm text-slate-300">Stay near the BMCRI starting desk. Your first randomized riddle will appear automatically the moment the organizers start the clock.</p>
+        <div id="gpsStatusBanner" class="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs"></div>
+        <button onclick="requestTeamGPS(true)" class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold">Enable / Recheck GPS Permission</button>
+        <div class="pt-2">
+          <button onclick="logoutTeam()" class="text-xs text-slate-500 underline">Switch Team Code</button>
+        </div>
+      </div>
+
+      <!-- Active Hunt Screen -->
+      <div id="activeHuntCard" class="hidden space-y-4">
+        <!-- Team Status Bar -->
+        <div class="flex items-center justify-between bg-slate-900 p-4 rounded-2xl border border-slate-800">
+          <div>
+            <div id="hudTeamName" class="font-bold text-emerald-400 text-sm"></div>
+            <div id="hudModeBadge" class="text-[11px] text-slate-400 mt-0.5"></div>
+          </div>
+          <div class="text-right">
+            <div class="text-[11px] text-slate-400">Checkpoints</div>
+            <div id="hudProgress" class="font-extrabold text-xl text-white">0 / 8</div>
+          </div>
+        </div>
+
+        <!-- Offline Pending Sync Banner -->
+        <div id="offlineSyncBanner" class="hidden p-3 rounded-xl bg-amber-950/80 border border-amber-600 text-xs text-amber-200 flex justify-between items-center">
+          <span>Offline checkpoint saved! Will auto-sync when signal returns.</span>
+          <button onclick="syncOfflineQueue()" class="px-2 py-1 bg-amber-700 rounded text-white font-semibold">Retry</button>
+        </div>
+
+        <!-- Paused Banner -->
+        <div id="pausedBanner" class="hidden p-5 rounded-2xl bg-amber-950 border border-amber-500 text-center">
+          <h3 class="font-bold text-amber-300 text-lg">Hunt Temporarily Paused</h3>
+          <p class="text-xs text-amber-100 mt-1">Please hold your position until organizers resume the timer.</p>
+        </div>
+
+        <!-- Current Clue Card -->
+        <div id="clueCard" class="bg-slate-900 border border-emerald-500/40 rounded-2xl p-6 shadow-xl space-y-4">
+          <div class="flex items-center justify-between">
+            <span id="clueStepLabel" class="px-3 py-1 text-xs font-bold rounded-full bg-emerald-950 text-emerald-400 border border-emerald-700/50">CLUE #1</span>
+            <span class="text-xs text-slate-400">QR is within 50m outside</span>
+          </div>
+          <p id="clueRiddleText" class="text-base leading-relaxed text-slate-100 italic"></p>
+
+          <!-- Optional Timed Hint Box -->
+          <div id="hintSection" class="pt-3 border-t border-slate-800/80">
+            <div id="unlockedHintBox" class="hidden p-3 rounded-xl bg-blue-950/60 border border-blue-700/50 text-xs text-blue-200"></div>
+            <button id="unlockHintBtn" onclick="unlockCurrentHint()" class="hidden w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-amber-300 font-semibold">
+              Need a Hint? (Unlocks easier clue for +5 min penalty)
+            </button>
+            <p id="hintCountdownText" class="text-[11px] text-slate-500 text-center"></p>
+          </div>
+        </div>
+
+        <!-- In-App Camera QR Scanner -->
+        <div id="scannerCard" class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+          <button id="scanToggleBtn" onclick="toggleCameraScanner()" class="w-full py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 font-bold text-white shadow transition">
+            Scan Hidden QR Code (Live Camera)
+          </button>
+          <div id="qrCameraViewport" class="hidden rounded-xl overflow-hidden border border-slate-700"></div>
+        </div>
+
+        <!-- Selfie / Landmark Photo Modal (Triggers ONLY if GPS denied OR offline) -->
+        <div id="photoVerifyCard" class="hidden bg-slate-900 border-2 border-amber-500 rounded-2xl p-5 space-y-4">
+          <h3 class="font-bold text-amber-300 text-base" id="photoReasonTitle">Landmark Photo Required</h3>
+          <p class="text-xs text-slate-300" id="photoReasonDesc">Take a quick live photo showing your team with the building behind you to verify your arrival and unlock the next clue immediately.</p>
+          <video id="selfieVideo" autoplay playsinline class="w-full rounded-xl bg-black aspect-video object-cover"></video>
+          <canvas id="selfieCanvas" class="hidden"></canvas>
+          <div class="flex gap-2">
+            <button onclick="switchSelfieCamera()" class="px-3 py-3 rounded-xl bg-slate-800 text-xs font-semibold">Flip Camera</button>
+            <button onclick="captureAndSubmitPhoto()" class="flex-1 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold text-white">Capture & Unlock Next Clue</button>
+          </div>
+        </div>
+
+        <!-- Finished Card -->
+        <div id="finishedCard" class="hidden bg-emerald-950/70 border-2 border-emerald-500 rounded-2xl p-6 text-center space-y-3">
+          <div class="text-3xl">🏆</div>
+          <h2 class="text-2xl font-extrabold text-emerald-300">All Checkpoints Cleared!</h2>
+          <p class="text-sm text-slate-200">Your finish time is locked. Report back to the BMCRI Control Desk for final verification.</p>
+          <div id="finalSummaryStats" class="p-3 rounded-xl bg-slate-950/80 font-mono text-xs text-emerald-300"></div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ===================================================================== -->
+    <!--                              ADMIN PANEL                              -->
+    <!-- ===================================================================== -->
+    <section id="adminView" class="hidden space-y-6">
+      <!-- Admin Sub-Navigation -->
+      <div class="flex flex-wrap gap-2 bg-slate-900 p-2 rounded-xl border border-slate-800">
+        <button onclick="showAdminSub('control')" class="admin-sub-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-600 text-white" data-sub="control">1. Live Control & Map</button>
+        <button onclick="showAdminSub('photos')" class="admin-sub-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300" data-sub="photos">2. Photo Audit <span id="pendingPhotoBadge" class="ml-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px]">0</span></button>
+        <button onclick="showAdminSub('teams')" class="admin-sub-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300" data-sub="teams">3. Teams & Chits (55)</button>
+        <button onclick="showAdminSub('locations')" class="admin-sub-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300" data-sub="locations">4. Locations & Riddles</button>
+        <button onclick="showAdminSub('qrs')" class="admin-sub-btn px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 text-slate-300" data-sub="qrs">5. Print QRs</button>
+      </div>
+
+      <!-- SUB 1: LIVE RACE CONTROL, MAP & LEADERBOARD -->
+      <div id="sub_control" class="admin-sub space-y-5">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div class="text-xs text-slate-400">Master Event Control</div>
+            <div id="adminGameStateLabel" class="text-lg font-bold text-amber-400">WAITING TO START</div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <select id="durationSelect" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs">
+              <option value="60">1 Hour (60m)</option>
+              <option value="90">1.5 Hours (90m)</option>
+              <option value="120">2 Hours (120m)</option>
+              <option value="150" selected>2.5 Hours (150m)</option>
+              <option value="180">3 Hours (180m)</option>
+            </select>
+            <button onclick="setGameStatus('ACTIVE')" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white">START HUNT</button>
+            <button onclick="setGameStatus('PAUSED')" class="px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-xs font-bold text-white">PAUSE</button>
+            <button onclick="setGameStatus('ENDED')" class="px-3 py-2 rounded-lg bg-red-700 hover:bg-red-600 text-xs font-bold text-white">END</button>
+          </div>
+        </div>
+
+        <!-- Live Campus Map -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+          <div class="flex justify-between items-center mb-2">
+            <h3 class="text-sm font-bold text-emerald-400">Live Campus Map (Buildings + Active GPS Teams)</h3>
+            <button onclick="refreshAdminData()" class="text-xs px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700">Refresh Now</button>
+          </div>
+          <div id="adminMap" class="h-72 rounded-xl overflow-hidden z-0"></div>
+        </div>
+
+        <!-- Live Ranked Leaderboard -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+          <h3 class="text-sm font-bold text-white mb-3">Live Leaderboard (Ranked by Checkpoints, then Net Time)</h3>
+          <div class="overflow-x-auto max-h-96">
+            <table class="w-full text-left text-xs">
+              <thead class="text-slate-400 border-b border-slate-800">
+                <tr>
+                  <th class="py-2">Rank / Code</th>
+                  <th>Team Name</th>
+                  <th>Progress</th>
+                  <th>Heading To</th>
+                  <th>GPS / Penalty</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="adminLeaderboardBody" class="divide-y divide-slate-800/60"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUB 2: PHOTO VERIFICATION & WINNER AUDIT STRIP -->
+      <div id="sub_photos" class="admin-sub hidden space-y-4">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+          <h3 class="text-sm font-bold text-amber-400 mb-1">No-GPS & Offline Landmark Photo Feed</h3>
+          <p class="text-xs text-slate-400 mb-4">Teams without GPS or with temporary signal drops automatically upload a landmark photo here. Verify faces match across stops before awarding prizes.</p>
+          <div id="photoAuditGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-4"></div>
+        </div>
+      </div>
+
+      <!-- SUB 3: TEAMS & RANDOM ROUTE GENERATOR -->
+      <div id="sub_teams" class="admin-sub hidden space-y-4">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+          <h3 class="text-sm font-bold text-emerald-400">Generate / Shuffle Routes for 55 Team Chits (BMC-01 to BMC-55)</h3>
+          <p class="text-xs text-slate-400">Automatically adapts to however many locations are currently marked <strong>Active</strong> (e.g., 5, 6, 7, or 8 stops) so teams scatter evenly from the start.</p>
+          <button onclick="generateBalanced55Teams()" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white">Generate / Reset 55 Balanced Routes</button>
+        </div>
+
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+          <h3 class="text-sm font-bold text-white mb-3">Registration Desk Sheet (Assign Team Names & Phone Numbers)</h3>
+          <div id="teamEditorList" class="space-y-2 max-h-[500px] overflow-y-auto"></div>
+        </div>
+      </div>
+
+      <!-- SUB 4: LOCATIONS & LIVE RIDDLE EDITOR -->
+      <div id="sub_locations" class="admin-sub hidden space-y-4">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+          <div class="flex justify-between items-center">
+            <h3 class="text-sm font-bold text-blue-400">Manage Locations & Edit Riddles Live</h3>
+            <button onclick="addNewLocationPrompt()" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-bold">+ Add New Location</button>
+          </div>
+          <p class="text-xs text-slate-400">Toggle locations Active/Inactive before generating routes, toggle "Emergency Bypass" if a sticker is lost mid-hunt, or edit any riddle text live.</p>
+          <div id="locationEditorList" class="space-y-4"></div>
+        </div>
+      </div>
+
+      <!-- SUB 5: PRINTABLE QR SHEET -->
+      <div id="sub_qrs" class="admin-sub hidden space-y-4">
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+          <div class="flex justify-between items-center mb-4">
+            <div>
+              <h3 class="text-sm font-bold text-white">Printable QR Codes (Active Locations Only)</h3>
+              <p class="text-xs text-slate-400">Print 2 copies per location and place within 50m outside the building. These use encrypted codes (not URLs) so only your website's live camera scanner works.</p>
+            </div>
+            <button onclick="window.print()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white">Print QR Sheet</button>
+          </div>
+          <div id="printArea" class="grid grid-cols-1 sm:grid-cols-2 gap-4"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Team Audit Modal (Inspect all stops & photos of a finalist team) -->
+  <div id="teamAuditModal" class="hidden fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[85vh] overflow-y-auto p-5 space-y-4">
+      <div class="flex justify-between items-center border-b border-slate-800 pb-3">
+        <h3 id="auditModalTitle" class="font-bold text-emerald-400">Team Audit Strip</h3>
+        <button onclick="document.getElementById('teamAuditModal').classList.add('hidden')" class="px-3 py-1 bg-slate-800 rounded text-xs">Close</button>
+      </div>
+      <div id="auditModalBody" class="space-y-3 text-xs"></div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 1. CONFIGURATION — PASTE YOUR SUPABASE CREDENTIALS HERE
+    // =========================================================================
+    const SUPABASE_URL = "https://sccuwmxdqkpiwlbnnhut.supabase.co/rest/v1/";
+    const SUPABASE_ANON_KEY = "sb_publishable_nVzOs72a7SKX5-kjbib-aA_tUToKK8j";
+    const MIN_SECONDS_BETWEEN_SCANS = 40; // Anti-cheat minimum travel time
+    // =========================================================================
+
+    const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    let gameConfig = null;
+    let locationsMap = {};
+    let currentTeam = null;
+    let deviceToken = localStorage.getItem("bmcri_device_token") || crypto.randomUUID();
+    localStorage.setItem("bmcri_device_token", deviceToken);
+
+    let currentGPS = null;
+    let gpsPermissionState = "UNKNOWN";
+    let html5QrScanner = null;
+    let selfieStream = null;
+    let selfieFacingMode = "user";
+    let pendingScanContext = null;
+    let leafletMap = null;
+    let mapMarkers = [];
+
+    // =========================================================================
+    // 2. INITIALIZATION & REALTIME LISTENERS
+    // =========================================================================
+    async function initApp() {
+      await loadConfigAndLocations();
+      setupRealtimeSubscriptions();
+      startGlobalClockLoop();
+      syncOfflineQueue();
+
+      const savedTeamCode = localStorage.getItem("bmcri_team_code");
+      if (savedTeamCode) {
+        await loadTeamSession(savedTeamCode, false);
+      }
+    }
+
+    async function loadConfigAndLocations() {
+      const [{ data: cfg }, { data: locs }] = await Promise.all([
+        db.from("game_config").select("*").eq("id", 1).single(),
+        db.from("locations").select("*").order("id")
+      ]);
+      if (cfg) gameConfig = cfg;
+      locationsMap = {};
+      (locs || []).forEach(l => locationsMap[l.id] = l);
+      updateHeaderStatus();
+    }
+
+    function setupRealtimeSubscriptions() {
+      db.channel("bmcri-live")
+        .on("postgres_changes", { event: "*", schema: "public", table: "game_config" }, payload => {
+          gameConfig = payload.new;
+          updateHeaderStatus();
+          if (currentTeam) renderPlayerView();
+        })
+        .on("postgres_changes", { event: "*", schema: "public", table: "locations" }, async () => {
+          await loadConfigAndLocations();
+          if (currentTeam) renderPlayerView();
+        })
+        .on("postgres_changes", { event: "UPDATE", schema: "public", table: "teams" }, payload => {
+          if (currentTeam && payload.new.team_code === currentTeam.team_code) {
+            if (payload.new.device_token && payload.new.device_token !== deviceToken) {
+              logoutTeam();
+              showToast("Logged out: Another phone logged into your team code (or Admin reset your device).", "error");
+              return;
+            }
+            currentTeam = payload.new;
+            renderPlayerView();
+          }
+        })
+        .subscribe();
+    }
+
+    function updateHeaderStatus() {
+      if (!gameConfig) return;
+      const statusMap = {
+        WAITING: "Lobby Open • Waiting for Flag-Off",
+        ACTIVE: "HUNT LIVE • Good Luck!",
+        PAUSED: "HUNT PAUSED BY ORGANIZERS",
+        ENDED: "HUNT ENDED • Report to BMCRI Desk"
+      };
+      document.getElementById("headerStatus").textContent = statusMap[gameConfig.status] || gameConfig.status;
+    }
+
+    function startGlobalClockLoop() {
+      setInterval(() => {
+        if (!gameConfig || !gameConfig.started_at || gameConfig.status === "WAITING") return;
+        const badge = document.getElementById("globalTimerBadge");
+        badge.classList.remove("hidden");
+        const endMs = new Date(gameConfig.started_at).getTime() + gameConfig.duration_minutes * 60000;
+        const remMs = Math.max(0, endMs - Date.now());
+        const hrs = String(Math.floor(remMs / 3600000)).padStart(2, "0");
+        const mins = String(Math.floor((remMs % 3600000) / 60000)).padStart(2, "0");
+        const secs = String(Math.floor((remMs % 60000) / 1000)).padStart(2, "0");
+        badge.textContent = `${hrs}:${mins}:${secs}`;
+
+        if (currentTeam && gameConfig.status === "ACTIVE") updateHintAvailability();
+      }, 1000);
+    }
+
+    // =========================================================================
+    // 3. PLAYER LOGIN, SESSION LOCK & GPS HANDLING
+    // =========================================================================
+    async function handleTeamLogin() {
+      const code = document.getElementById("teamCodeInput").value.trim().toUpperCase();
+      if (!code) return showToast("Enter your Team Code from the chit.", "warn");
+      await loadTeamSession(code, true);
+    }
+
+    async function loadTeamSession(code, isFreshLogin) {
+      const { data: team, error } = await db.from("teams").select("*").eq("team_code", code).single();
+      if (error || !team) {
+        localStorage.removeItem("bmcri_team_code");
+        return showToast("Invalid Team Code. Check your registration chit.", "error");
+      }
+      if (team.is_disqualified) {
+        return showToast("This team has been disqualified by organizers.", "error");
+      }
+      if (!team.route_order || team.route_order.length === 0) {
+        return showToast("Routes are still being finalized by organizers. Wait a moment!", "warn");
+      }
+
+      // Single-Device Lock Check
+      if (team.device_token && team.device_token !== deviceToken) {
+        return showToast("This team is already logged in on another phone! Ask an Admin to reset device lock if your phone died.", "error");
+      }
+
+      if (!team.device_token || isFreshLogin) {
+        await db.from("teams").update({ device_token: deviceToken }).eq("team_code", code);
+        team.device_token = deviceToken;
+      }
+
+      currentTeam = team;
+      localStorage.setItem("bmcri_team_code", code);
+      requestTeamGPS(false);
+      renderPlayerView();
+    }
+
+    function requestTeamGPS(manualClick) {
+      if (!navigator.geolocation) {
+        gpsPermissionState = "DENIED";
+        updateTeamGPSStatus("DENIED");
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          currentGPS = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+          gpsPermissionState = "ALLOWED";
+          updateTeamGPSStatus("ALLOWED", currentGPS);
+          if (manualClick) showToast("GPS Enabled! Instant checkpoint verification active.", "success");
+        },
+        () => {
+          gpsPermissionState = "DENIED";
+          updateTeamGPSStatus("DENIED");
+          if (manualClick) showToast("GPS blocked/unavailable. Landmark Photo Mode will be used at checkpoints.", "warn");
+        },
+        { enableHighAccuracy: true, timeout: 8000 }
+      );
+
+      // Periodic foreground ping while webpage is open
+      navigator.geolocation.watchPosition(
+        (pos) => {
+          currentGPS = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+          gpsPermissionState = "ALLOWED";
+          if (currentTeam) {
+            db.from("teams").update({ last_lat: currentGPS.lat, last_lng: currentGPS.lng, gps_status: "ALLOWED" }).eq("team_code", currentTeam.team_code);
+          }
+        },
+        () => {},
+        { enableHighAccuracy: true, maximumAge: 15000 }
+      );
+    }
+
+    async function updateTeamGPSStatus(status, coords = null) {
+      if (!currentTeam) return;
+      currentTeam.gps_status = status;
+      const updates = { gps_status: status };
+      if (coords) {
+        updates.last_lat = coords.lat;
+        updates.last_lng = coords.lng;
+      }
+      await db.from("teams").update(updates).eq("team_code", currentTeam.team_code);
+      renderPlayerView();
+    }
+
+    function renderPlayerView() {
+      if (!currentTeam || !gameConfig) return;
+      document.getElementById("loginCard").classList.add("hidden");
+
+      const totalSteps = currentTeam.route_order.length;
+      const status = gameConfig.status;
+
+      // Waiting Lobby
+      if (status === "WAITING") {
+        document.getElementById("waitingCard").classList.remove("hidden");
+        document.getElementById("activeHuntCard").classList.add("hidden");
+        document.getElementById("waitTeamTitle").textContent = `${currentTeam.team_name} (${currentTeam.team_code})`;
+        const banner = document.getElementById("gpsStatusBanner");
+        banner.innerHTML = gpsPermissionState === "ALLOWED"
+          ? `<span class="text-emerald-400 font-bold">GPS Active:</span> Instant QR verification ready.`
+          : `<span class="text-amber-400 font-bold">GPS Off/Blocked:</span> Photo Verification Mode active (you will snap a quick landmark selfie at each QR).`;
+        return;
+      }
+
+      document.getElementById("waitingCard").classList.add("hidden");
+      document.getElementById("activeHuntCard").classList.remove("hidden");
+      document.getElementById("hudTeamName").textContent = `${currentTeam.team_name} (${currentTeam.team_code})`;
+      document.getElementById("hudModeBadge").textContent = gpsPermissionState === "ALLOWED" ? "Mode: GPS Geofence Active" : "Mode: Landmark Selfie Verification";
+      document.getElementById("hudProgress").textContent = `${currentTeam.current_step} / ${totalSteps}`;
+
+      document.getElementById("pausedBanner").classList.toggle("hidden", status !== "PAUSED");
+
+      // Completed or Event Ended
+      if (currentTeam.current_step >= totalSteps || status === "ENDED") {
+        document.getElementById("clueCard").classList.add("hidden");
+        document.getElementById("scannerCard").classList.add("hidden");
+        document.getElementById("photoVerifyCard").classList.add("hidden");
+        document.getElementById("finishedCard").classList.remove("hidden");
+        const penMins = Math.round((currentTeam.penalty_seconds || 0) / 60);
+        document.getElementById("finalSummaryStats").textContent =
+          `Cleared: ${currentTeam.current_step}/${totalSteps} • Time Penalties: +${penMins} min`;
+        return;
+      }
+
+      // Active Clue Display
+      document.getElementById("clueCard").classList.remove("hidden");
+      document.getElementById("scannerCard").classList.remove("hidden");
+      document.getElementById("finishedCard").classList.add("hidden");
+
+      const step = currentTeam.current_step;
+      const targetLocId = currentTeam.route_order[step];
+      const locObj = locationsMap[targetLocId];
+      const riddleIdx = (currentTeam.riddle_indices[step] || 0) % locObj.riddles.length;
+
+      document.getElementById("clueStepLabel").textContent = `CLUE #${step + 1} OF ${totalSteps}`;
+      document.getElementById("clueRiddleText").textContent = `"${locObj.riddles[riddleIdx]}"`;
+
+      // Auto-advance if Admin marked this location as "Emergency Bypassed"
+      if (locObj.is_bypassed) {
+        showToast(`Organizers bypassed ${locObj.name}! Advancing you automatically...`, "warn");
+        completeCheckpointAdvance(step, targetLocId, "BYPASS", null, null);
+        return;
+      }
+
+      updateHintAvailability();
+    }
+
+    function updateHintAvailability() {
+      if (!currentTeam || !gameConfig) return;
+      const step = currentTeam.current_step;
+      const targetLocId = currentTeam.route_order[step];
+      const locObj = locationsMap[targetLocId];
+      const hintsUsed = currentTeam.hints_used || [];
+
+      const unlockedBox = document.getElementById("unlockedHintBox");
+      const btn = document.getElementById("unlockHintBtn");
+      const cdText = document.getElementById("hintCountdownText");
+
+      if (hintsUsed.includes(step)) {
+        unlockedBox.textContent = `HINT: ${locObj.hint_text}`;
+        unlockedBox.classList.remove("hidden");
+        btn.classList.add("hidden");
+        cdText.classList.add("hidden");
+        return;
+      }
+
+      unlockedBox.classList.add("hidden");
+      const refTime = currentTeam.last_scan_at || gameConfig.started_at;
+      const elapsedSec = (Date.now() - new Date(refTime).getTime()) / 1000;
+      const requiredSec = (gameConfig.hint_unlock_minutes || 15) * 60;
+
+      if (elapsedSec >= requiredSec) {
+        btn.classList.remove("hidden");
+        cdText.classList.add("hidden");
+      } else {
+        btn.classList.add("hidden");
+        cdText.classList.remove("hidden");
+        const remMins = Math.ceil((requiredSec - elapsedSec) / 60);
+        cdText.textContent = `Stuck? Optional hint unlocks in ${remMins} min`;
+      }
+    }
+
+    async function unlockCurrentHint() {
+      if (!confirm("Unlock an easier hint for this location? This adds a +5 minute penalty to your final clock.")) return;
+      const step = currentTeam.current_step;
+      const updatedHints = [...(currentTeam.hints_used || []), step];
+      const updatedPenalty = (currentTeam.penalty_seconds || 0) + (gameConfig.hint_penalty_seconds || 300);
+
+      const { data } = await db.from("teams")
+        .update({ hints_used: updatedHints, penalty_seconds: updatedPenalty })
+        .eq("team_code", currentTeam.team_code)
+        .select().single();
+      if (data) {
+        currentTeam = data;
+        renderPlayerView();
+      }
+    }
+
+    // =========================================================================
+    // 4. IN-APP QR SCANNER, GEOFENCE & SELFIE FALLBACK
+    // =========================================================================
+    function toggleCameraScanner() {
+      if (gameConfig.status !== "ACTIVE") return showToast("Hunt is not active right now.", "warn");
+      const vp = document.getElementById("qrCameraViewport");
+      if (!vp.classList.contains("hidden")) {
+        html5QrScanner?.stop();
+        vp.classList.add("hidden");
+        return;
+      }
+      vp.classList.remove("hidden");
+      html5QrScanner = new Html5QrCode("qrCameraViewport");
+      html5QrScanner.start(
+        { facingMode: "environment" },
+        { fps: 12, qrbox: { width: 230, height: 230 } },
+        async (decodedText) => {
+          await html5QrScanner.stop();
+          vp.classList.add("hidden");
+          processScannedQRCode(decodedText.trim());
+        }
+      ).catch(() => showToast("Camera permission required to scan QR codes!", "error"));
+    }
+
+    async function processScannedQRCode(qrString) {
+      const step = currentTeam.current_step;
+      const expectedLocId = currentTeam.route_order[step];
+      const matchedLoc = Object.values(locationsMap).find(l => l.secret_key === qrString);
+
+      if (!matchedLoc) {
+        return showToast("Invalid QR code! Make sure you are scanning an official BMCRI Hunt QR.", "error");
+      }
+      if (matchedLoc.id !== expectedLocId) {
+        return showToast(`Wrong stop! That QR is for ${matchedLoc.name}, which is not your current clue.`, "error");
+      }
+
+      // Minimum travel speed trap
+      if (currentTeam.last_scan_at) {
+        const diffSec = (Date.now() - new Date(currentTeam.last_scan_at).getTime()) / 1000;
+        if (diffSec < MIN_SECONDS_BETWEEN_SCANS) {
+          return showToast(`Too fast! Please wait ${Math.ceil(MIN_SECONDS_BETWEEN_SCANS - diffSec)}s.`, "warn");
+        }
+      }
+
+      // Check GPS distance if available
+      if (gpsPermissionState === "ALLOWED" && currentGPS) {
+        const dist = getDistanceMeters(currentGPS.lat, currentGPS.lng, matchedLoc.lat, matchedLoc.lng);
+        if (dist > matchedLoc.radius_meters) {
+          return showToast(`GPS check failed (${Math.round(dist)}m away). Move closer to ${matchedLoc.name} or switch to Photo Verification!`, "error");
+        }
+        // Online vs Offline check
+        if (!navigator.onLine) {
+          openSelfieFallback(step, matchedLoc, "PHOTO_OFFLINE", dist);
+        } else {
+          await completeCheckpointAdvance(step, matchedLoc.id, "GPS_VERIFIED", dist, null);
+        }
+      } else {
+        // GPS was denied or unavailable -> require quick landmark photo
+        openSelfieFallback(step, matchedLoc, navigator.onLine ? "PHOTO_NOGPS" : "PHOTO_OFFLINE", null);
+      }
+    }
+
+    function openSelfieFallback(step, locObj, mode, dist) {
+      pendingScanContext = { step, locObj, mode, dist };
+      document.getElementById("scannerCard").classList.add("hidden");
+      document.getElementById("photoVerifyCard").classList.remove("hidden");
+      document.getElementById("photoReasonTitle").textContent =
+        mode === "PHOTO_OFFLINE" ? "Weak Signal — Snap Quick Backup Photo" : "GPS Off — Snap Landmark Selfie";
+      startSelfieCamera();
+    }
+
+    async function startSelfieCamera() {
+      if (selfieStream) selfieStream.getTracks().forEach(t => t.stop());
+      selfieStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: selfieFacingMode }, audio: false });
+      document.getElementById("selfieVideo").srcObject = selfieStream;
+    }
+
+    function switchSelfieCamera() {
+      selfieFacingMode = selfieFacingMode === "user" ? "environment" : "user";
+      startSelfieCamera();
+    }
+
+    async function captureAndSubmitPhoto() {
+      if (!pendingScanContext) return;
+      const video = document.getElementById("selfieVideo");
+      const canvas = document.getElementById("selfieCanvas");
+      canvas.width = 480;
+      canvas.height = 360;
+      canvas.getContext("2d").drawImage(video, 0, 0, 480, 360);
+      const compressedPhoto = canvas.toDataURL("image/jpeg", 0.55);
+
+      if (selfieStream) selfieStream.getTracks().forEach(t => t.stop());
+      document.getElementById("photoVerifyCard").classList.add("hidden");
+
+      const { step, locObj, mode, dist } = pendingScanContext;
+      pendingScanContext = null;
+      await completeCheckpointAdvance(step, locObj.id, mode, dist, compressedPhoto);
+    }
+
+    async function completeCheckpointAdvance(step, locId, mode, dist, photoData) {
+      const nextStep = step + 1;
+      const totalSteps = currentTeam.route_order.length;
+      const nowIso = new Date().toISOString();
+      const locObj = locationsMap[locId];
+
+      const logEntry = {
+        team_code: currentTeam.team_code,
+        step_number: nextStep,
+        location_id: locId,
+        location_name: locObj.name,
+        verification_mode: mode,
+        lat: currentGPS?.lat || null,
+        lng: currentGPS?.lng || null,
+        distance_meters: dist ? Math.round(dist) : null,
+        photo_data: photoData,
+        review_status: photoData ? "PENDING_REVIEW" : "AUTO_OK",
+        scanned_at: nowIso
+      };
+
+      const teamUpdates = {
+        current_step: nextStep,
+        last_scan_at: nowIso,
+        ...(nextStep >= totalSteps ? { finished_at: nowIso } : {})
+      };
+
+      // If offline, cache locally and advance UI immediately
+      if (!navigator.onLine) {
+        const q = JSON.parse(localStorage.getItem("bmcri_offline_queue") || "[]");
+        q.push({ logEntry, teamCode: currentTeam.team_code, teamUpdates });
+        localStorage.setItem("bmcri_offline_queue", JSON.stringify(q));
+        Object.assign(currentTeam, teamUpdates);
+        document.getElementById("offlineSyncBanner").classList.remove("hidden");
+        showToast(`Saved offline! Advancing to next clue.`, "success");
+        renderPlayerView();
+        return;
+      }
+
+      await db.from("scan_logs").insert(logEntry);
+      const { data } = await db.from("teams").update(teamUpdates).eq("team_code", currentTeam.team_code).select().single();
+      if (data) currentTeam = data;
+      showToast(`Verified: ${locObj.name}!`, "success");
+      renderPlayerView();
+    }
+
+    async function syncOfflineQueue() {
+      const q = JSON.parse(localStorage.getItem("bmcri_offline_queue") || "[]");
+      if (q.length === 0 || !navigator.onLine) return;
+      for (const item of q) {
+        await db.from("scan_logs").insert(item.logEntry);
+        await db.from("teams").update(item.teamUpdates).eq("team_code", item.teamCode);
+      }
+      localStorage.removeItem("bmcri_offline_queue");
+      document.getElementById("offlineSyncBanner").classList.add("hidden");
+      showToast("Offline checkpoint synced to server!", "success");
+    }
+
+    function getDistanceMeters(lat1, lon1, lat2, lon2) {
+      const R = 6371000;
+      const dLat = (lat2 - lat1) * Math.PI / 180;
+      const dLon = (lon2 - lon1) * Math.PI / 180;
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function logoutTeam() {
+      localStorage.removeItem("bmcri_team_code");
+      location.reload();
+    }
+
+    function showToast(msg, type) {
+      const box = document.getElementById("toastBox");
+      box.className = "mb-4 p-4 rounded-xl text-sm font-medium shadow-lg " + (
+        type === "error" ? "bg-red-950 border border-red-600 text-red-200" :
+        type === "warn" ? "bg-amber-950 border border-amber-600 text-amber-200" :
+        "bg-emerald-950 border border-emerald-600 text-emerald-200"
+      );
+      box.textContent = msg;
+      box.classList.remove("hidden");
+      setTimeout(() => box.classList.add("hidden"), 6500);
+    }
+
+    // =========================================================================
+    // 5. ADMIN PANEL & MULTI-ORGANIZER CONTROLS
+    // =========================================================================
+    function switchTab(tab) {
+      document.getElementById("playerView").classList.toggle("hidden", tab !== "player");
+      document.getElementById("adminView").classList.toggle("hidden", tab !== "admin");
+    }
+
+    function openAdminGate() {
+      if (sessionStorage.getItem("bmcri_admin_ok") === "1") {
+        switchTab("admin");
+        refreshAdminData();
+        return;
+      }
+      const pin = prompt("Enter Organizer Admin PIN:");
+      if (pin === (gameConfig?.admin_pin || "BMCRI2026")) {
+        sessionStorage.setItem("bmcri_admin_ok", "1");
+        switchTab("admin");
+        refreshAdminData();
+      } else if (pin !== null) {
+        alert("Incorrect Admin PIN.");
+      }
+    }
+
+    function showAdminSub(subName) {
+      document.querySelectorAll(".admin-sub").forEach(el => el.classList.add("hidden"));
+      document.getElementById(`sub_${subName}`).classList.remove("hidden");
+      document.querySelectorAll(".admin-sub-btn").forEach(btn => {
+        const active = btn.dataset.sub === subName;
+        btn.className = `admin-sub-btn px-3 py-1.5 rounded-lg text-xs font-semibold ${active ? "bg-amber-600 text-white" : "bg-slate-800 text-slate-300"}`;
+      });
+      if (subName === "control" && leafletMap) setTimeout(() => leafletMap.invalidateSize(), 200);
+    }
+
+    async function refreshAdminData() {
+      await loadConfigAndLocations();
+      document.getElementById("adminGameStateLabel").textContent = gameConfig.status;
+      document.getElementById("durationSelect").value = gameConfig.duration_minutes;
+
+      const [{ data: teams }, { data: logs }] = await Promise.all([
+        db.from("teams").select("*").order("team_code"),
+        db.from("scan_logs").select("*").order("scanned_at", { ascending: false })
+      ]);
+
+      renderAdminLeaderboard(teams || []);
+      renderAdminMap(teams || []);
+      renderPhotoAuditFeed(logs || []);
+      renderTeamEditor(teams || []);
+      renderLocationEditor();
+      renderPrintableQRs();
+    }
+
+    async function setGameStatus(newStatus) {
+      if (!confirm(`Change hunt status to ${newStatus}?`)) return;
+      const updates = { status: newStatus, duration_minutes: parseInt(document.getElementById("durationSelect").value) };
+      if (newStatus === "ACTIVE" && !gameConfig.started_at) {
+        updates.started_at = new Date().toISOString();
+      }
+      if (newStatus === "WAITING") updates.started_at = null;
+      await db.from("game_config").update(updates).eq("id", 1);
+      refreshAdminData();
+    }
+
+    function renderAdminMap(teams) {
+      if (!leafletMap) {
+        leafletMap = L.map("adminMap").setView([12.9622, 77.5740], 16);
+        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { attribution: "© OpenStreetMap" }).addTo(leafletMap);
+      }
+      mapMarkers.forEach(m => m.remove());
+      mapMarkers = [];
+
+      // Plot active locations
+      Object.values(locationsMap).filter(l => l.is_active).forEach(loc => {
+        const circle = L.circle([loc.lat, loc.lng], { radius: loc.radius_meters, color: "#10b981", fillOpacity: 0.12 }).addTo(leafletMap);
+        circle.bindPopup(`<b>${loc.name}</b>`);
+        mapMarkers.push(circle);
+      });
+
+      // Plot live team GPS pins
+      teams.filter(t => t.last_lat && t.last_lng).forEach(t => {
+        const marker = L.circleMarker([t.last_lat, t.last_lng], { radius: 6, color: "#f59e0b", fillColor: "#fbbf24", fillOpacity: 1 }).addTo(leafletMap);
+        marker.bindPopup(`<b>${t.team_code}</b> (${t.team_name})<br>Step: ${t.current_step}/${t.route_order.length}`);
+        mapMarkers.push(marker);
+      });
+    }
+
+    function renderAdminLeaderboard(teams) {
+      const sorted = [...teams].sort((a, b) => {
+        if (a.is_disqualified !== b.is_disqualified) return a.is_disqualified ? 1 : -1;
+        if (b.current_step !== a.current_step) return b.current_step - a.current_step;
+        const timeA = a.last_scan_at ? new Date(a.last_scan_at).getTime() + (a.penalty_seconds * 1000) : Infinity;
+        const timeB = b.last_scan_at ? new Date(b.last_scan_at).getTime() + (b.penalty_seconds * 1000) : Infinity;
+        return timeA - timeB;
+      });
+
+      document.getElementById("adminLeaderboardBody").innerHTML = sorted.map((t, idx) => {
+        const total = t.route_order.length;
+        const nextLoc = t.current_step < total ? (locationsMap[t.route_order[t.current_step]]?.name || t.route_order[t.current_step]) : "FINISHED";
+        return `
+          <tr class="${t.is_disqualified ? "opacity-40 line-through" : ""}">
+            <td class="py-2.5 font-mono font-bold text-emerald-400">#${idx + 1} ${t.team_code}</td>
+            <td class="font-semibold">${t.team_name}</td>
+            <td>${t.current_step} / ${total}</td>
+            <td class="text-slate-300">${nextLoc}</td>
+            <td class="text-[11px]">${t.gps_status} ${t.penalty_seconds ? `(+${t.penalty_seconds/60}m)` : ""}</td>
+            <td class="space-x-1">
+              <button onclick="openTeamAudit('${t.team_code}')" class="px-2 py-1 bg-blue-900/70 text-blue-200 rounded">Audit</button>
+              <button onclick="adminAdvanceStep('${t.team_code}')" class="px-2 py-1 bg-slate-800 rounded">+1 Step</button>
+              <button onclick="adminResetDevice('${t.team_code}')" class="px-2 py-1 bg-slate-800 rounded">Unlock Phone</button>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    async function openTeamAudit(teamCode) {
+      const { data: logs } = await db.from("scan_logs").select("*").eq("team_code", teamCode).order("step_number");
+      document.getElementById("auditModalTitle").textContent = `Full Audit Strip: ${teamCode}`;
+      document.getElementById("auditModalBody").innerHTML = (logs || []).length === 0
+        ? "<p class='text-slate-400'>No checkpoints scanned yet.</p>"
+        : logs.map(l => `
+          <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 flex gap-3 items-center">
+            ${l.photo_data ? `<img src="${l.photo_data}" class="w-24 h-20 object-cover rounded-lg border border-slate-700" />` : `<div class="w-24 h-20 rounded-lg bg-emerald-950/50 flex items-center justify-center text-emerald-400 font-bold text-[10px] text-center p-1">GPS VERIFIED<br>(${l.distance_meters ?? 0}m)</div>`}
+            <div>
+              <div class="font-bold text-white">Step ${l.step_number}: ${l.location_name}</div>
+              <div class="text-slate-400">Mode: ${l.verification_mode} • Time: ${new Date(l.scanned_at).toLocaleTimeString()}</div>
+            </div>
+          </div>
+        `).join("");
+      document.getElementById("teamAuditModal").classList.remove("hidden");
+    }
+
+    async function adminAdvanceStep(teamCode) {
+      if (!confirm(`Manually advance ${teamCode} by 1 step?`)) return;
+      const { data: t } = await db.from("teams").select("*").eq("team_code", teamCode).single();
+      if (!t || t.current_step >= t.route_order.length) return;
+      const locId = t.route_order[t.current_step];
+      await db.from("scan_logs").insert({
+        team_code: teamCode, step_number: t.current_step + 1, location_id: locId,
+        location_name: locationsMap[locId]?.name || locId, verification_mode: "ADMIN_OVERRIDE"
+      });
+      await db.from("teams").update({ current_step: t.current_step + 1, last_scan_at: new Date().toISOString() }).eq("team_code", teamCode);
+      refreshAdminData();
+    }
+
+    async function adminResetDevice(teamCode) {
+      await db.from("teams").update({ device_token: null }).eq("team_code", teamCode);
+      alert(`Device lock cleared for ${teamCode}. A teammate's phone can now log in.`);
+    }
+
+    function renderPhotoAuditFeed(logs) {
+      const photoLogs = logs.filter(l => l.photo_data);
+      const pendingCount = photoLogs.filter(l => l.review_status === "PENDING_REVIEW").length;
+      document.getElementById("pendingPhotoBadge").textContent = pendingCount;
+
+      document.getElementById("photoAuditGrid").innerHTML = photoLogs.length === 0
+        ? "<p class='text-xs text-slate-500'>No landmark photos submitted yet (GPS teams verify automatically).</p>"
+        : photoLogs.map(l => `
+          <div class="bg-slate-950 border ${l.review_status === "FLAGGED" ? "border-red-600" : "border-slate-800"} rounded-xl p-3 space-y-2">
+            <img src="${l.photo_data}" class="w-full h-44 object-cover rounded-lg" />
+            <div class="flex justify-between items-center text-xs">
+              <span class="font-bold text-emerald-400">${l.team_code} — Step ${l.step_number}</span>
+              <span class="text-slate-400">${new Date(l.scanned_at).toLocaleTimeString()}</span>
+            </div>
+            <div class="text-xs text-slate-300">${l.location_name} (${l.verification_mode})</div>
+            <div class="flex gap-2 pt-1">
+              <button onclick="setPhotoReview(${l.id}, 'APPROVED')" class="flex-1 py-1.5 rounded bg-emerald-700 text-xs font-semibold">Approve</button>
+              <button onclick="setPhotoReview(${l.id}, 'FLAGGED')" class="flex-1 py-1.5 rounded bg-red-800 text-xs font-semibold">Flag Cheating</button>
+            </div>
+          </div>
+        `).join("");
+    }
+
+    async function setPhotoReview(logId, status) {
+      await db.from("scan_logs").update({ review_status: status }).eq("id", logId);
+      refreshAdminData();
+    }
+
+    // Dynamic Route Generator for ANY number of active locations (5, 6, 7, 8, etc.)
+    async function generateBalanced55Teams() {
+      const activeLocs = Object.values(locationsMap).filter(l => l.is_active);
+      if (activeLocs.length < 2) return alert("Keep at least 2 locations active!");
+      if (!confirm(`Generate 55 balanced routes across the ${activeLocs.length} active locations? This resets current team progress.`)) return;
+
+      const baseIds = activeLocs.map(l => l.id);
+      const rows = [];
+
+      for (let i = 1; i <= 55; i++) {
+        const code = `BMC-${String(i).padStart(2, "0")}`;
+        const offset = (i - 1) % baseIds.length;
+        let shifted = [...baseIds.slice(offset), ...baseIds.slice(0, offset)];
+        // Keep starting spot balanced, shuffle remaining middle stops for maximum anti-collusion
+        const startStop = shifted[0];
+        const restStops = shifted.slice(1).sort(() => Math.random() - 0.5);
+        const finalRoute = [startStop, ...restStops];
+        const riddleIndices = finalRoute.map(id => Math.floor(Math.random() * locationsMap[id].riddles.length));
+
+        rows.push({
+          team_code: code,
+          team_name: `Team ${i}`,
+          route_order: finalRoute,
+          riddle_indices: riddleIndices,
+          current_step: 0,
+          hints_used: [],
+          penalty_seconds: 0,
+          device_token: null,
+          last_scan_at: null,
+          finished_at: null,
+          is_disqualified: false
+        });
+      }
+
+      await db.from("scan_logs").delete().neq("id", 0);
+      await db.from("teams").upsert(rows);
+      alert(`55 teams generated across ${activeLocs.length} active locations!`);
+      refreshAdminData();
+    }
+
+    function renderTeamEditor(teams) {
+      document.getElementById("teamEditorList").innerHTML = teams.map(t => `
+        <div class="flex flex-wrap items-center gap-2 bg-slate-950 p-2.5 rounded-xl border border-slate-800 text-xs">
+          <span class="font-mono font-bold text-emerald-400 w-16">${t.team_code}</span>
+          <input id="tname_${t.team_code}" value="${t.team_name}" class="bg-slate-900 border border-slate-700 rounded px-2 py-1 flex-1 min-w-[120px]" placeholder="Team Name" />
+          <input id="tphone_${t.team_code}" value="${t.leader_phone || ""}" class="bg-slate-900 border border-slate-700 rounded px-2 py-1 w-32" placeholder="Phone Number" />
+          <button onclick="saveTeamInfo('${t.team_code}')" class="px-3 py-1 rounded bg-emerald-700 hover:bg-emerald-600 font-semibold">Save</button>
+        </div>
+      `).join("");
+    }
+
+    async function saveTeamInfo(code) {
+      const team_name = document.getElementById(`tname_${code}`).value.trim();
+      const leader_phone = document.getElementById(`tphone_${code}`).value.trim();
+      await db.from("teams").update({ team_name, leader_phone }).eq("team_code", code);
+      showToast(`Saved ${code}`, "success");
+    }
+
+    function renderLocationEditor() {
+      document.getElementById("locationEditorList").innerHTML = Object.values(locationsMap).map(loc => `
+        <div class="bg-slate-950 border ${loc.is_active ? "border-slate-800" : "border-red-900/50 opacity-60"} rounded-xl p-4 space-y-3">
+          <div class="flex flex-wrap justify-between items-center gap-2">
+            <div>
+              <span class="font-bold text-white text-sm">${loc.name}</span>
+              <span class="text-[11px] font-mono text-slate-400 ml-2">(${loc.id})</span>
+            </div>
+            <div class="flex gap-2 text-xs">
+              <label class="flex items-center gap-1 cursor-pointer">
+                <input type="checkbox" ${loc.is_active ? "checked" : ""} onchange="toggleLocationFlag('${loc.id}', 'is_active', this.checked)" /> Active
+              </label>
+              <label class="flex items-center gap-1 text-amber-400 cursor-pointer">
+                <input type="checkbox" ${loc.is_bypassed ? "checked" : ""} onchange="toggleLocationFlag('${loc.id}', 'is_bypassed', this.checked)" /> Emergency Bypass
+              </label>
+            </div>
+          </div>
+          <div class="space-y-2">
+            ${loc.riddles.map((r, idx) => `
+              <textarea id="rid_${loc.id}_${idx}" rows="2" class="w-full p-2 rounded bg-slate-900 border border-slate-700 text-xs text-slate-200">${r}</textarea>
+            `).join("")}
+            <input id="hint_${loc.id}" value="${loc.hint_text}" class="w-full p-2 rounded bg-slate-900 border border-blue-900/60 text-xs text-blue-200" placeholder="Timed Hint Text" />
+          </div>
+          <button onclick="saveLocationRiddles('${loc.id}', ${loc.riddles.length})" class="px-3 py-1.5 rounded bg-blue-700 hover:bg-blue-600 text-xs font-semibold">Save Riddles & Hint</button>
+        </div>
+      `).join("");
+    }
+
+    async function toggleLocationFlag(id, field, val) {
+      await db.from("locations").update({ [field]: val }).eq("id", id);
+      refreshAdminData();
+    }
+
+    async function saveLocationRiddles(id, count) {
+      const updatedRiddles = [];
+      for (let i = 0; i < count; i++) {
+        updatedRiddles.push(document.getElementById(`rid_${id}_${i}`).value.trim());
+      }
+      const hint_text = document.getElementById(`hint_${id}`).value.trim();
+      await db.from("locations").update({ riddles: updatedRiddles, hint_text }).eq("id", id);
+      showToast("Riddles updated live!", "success");
+    }
+
+    async function addNewLocationPrompt() {
+      const name = prompt("New Location Name (e.g., Vanivilas Hospital Gate):");
+      if (!name) return;
+      const lat = parseFloat(prompt("Latitude (e.g., 12.9630):"));
+      const lng = parseFloat(prompt("Longitude (e.g., 77.5750):"));
+      if (isNaN(lat) || isNaN(lng)) return alert("Invalid coordinates.");
+      const id = "LOC_" + Date.now();
+      const secret_key = "BMC-QR-" + Math.floor(100 + Math.random() * 900);
+      await db.from("locations").insert({
+        id, name, secret_key, lat, lng, radius_meters: 120, is_active: true,
+        riddles: ["Enter Riddle 1 for " + name, "Enter Riddle 2 for " + name],
+        hint_text: "Head toward " + name
+      });
+      refreshAdminData();
+    }
+
+    function renderPrintableQRs() {
+      const grid = document.getElementById("printArea");
+      grid.innerHTML = "";
+      Object.values(locationsMap).filter(l => l.is_active).forEach(loc => {
+        const card = document.createElement("div");
+        card.className = "bg-white text-slate-900 p-4 rounded-xl border border-slate-300 flex flex-col items-center text-center";
+        card.innerHTML = `
+          <div class="font-extrabold text-base">${loc.name}</div>
+          <div class="text-xs text-slate-500 mb-2">BMCRI Campus Treasure Hunt • Scan via Hunt Website</div>
+          <div id="qr_box_${loc.id}" class="my-2"></div>
+          <div class="text-[11px] font-mono text-slate-600 mt-1">${loc.secret_key}</div>
+        `;
+        grid.appendChild(card);
+        new QRCode(document.getElementById(`qr_box_${loc.id}`), { text: loc.secret_key, width: 170, height: 170 });
+      });
+    }
+
+    initApp();
+  </script>
+</body>
+</html>
